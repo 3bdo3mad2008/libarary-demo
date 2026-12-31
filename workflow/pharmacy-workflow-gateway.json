@@ -1,0 +1,2056 @@
+{
+  "name": "Pharmacy WhatsApp — Gateway (بوابتنا)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pharmacy-whatsapp-demo",
+        "options": {}
+      },
+      "id": "ffe49035-5379-4d9a-b5eb-f6a653b4220b",
+      "name": "1 WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "b65e2430-99fa-4400-9722-e1d988393c20"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "472d3e63-7d09-4376-a0bd-e5d488f9f3a2",
+              "leftValue": "={{ $json.body?.payload?.hasMedia === true && String($json.body?.payload?.media?.mimetype || '').startsWith('audio/') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "57f9884b-1123-4066-9a25-98ee3be35f96",
+      "name": "2 IF - Is Audio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($json.body.payload.media.url || '') }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "REPLACE_WITH_GATEWAY_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "02ed9969-bb4a-4555-b857-4aaed43e8d75",
+      "name": "3 Download WhatsApp Audio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/audio/transcriptions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "file",
+              "parameterType": "formBinaryData",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "model",
+              "value": "whisper-large-v3-turbo"
+            },
+            {
+              "name": "language",
+              "value": "ar"
+            },
+            {
+              "name": "response_format",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "7fb17659-ae0a-4d16-8351-dc5d2ae3d240",
+      "name": "4 Transcribe Audio (Groq Whisper)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst transcript=String($input.first().json?.text||$input.first().json?.transcript||'').trim();\nconst webhook=$('1 WhatsApp Webhook').first().json||{};\nconst out=JSON.parse(JSON.stringify(webhook));\nout.body=out.body||{}; out.body.payload=out.body.payload||{};\nout.body.payload.body=transcript; out.body.payload.hasMedia=false; out.body.payload.media=null; out.body.payload.was_audio=true;\nreturn [{json:out}];\n"
+      },
+      "id": "e4794499-3dd7-46fd-bd98-e2f286e62e7f",
+      "name": "5 Put Transcript Into Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// One clean contract from Gateway. @lid is preserved verbatim; profile name is\n// kept only as display_name and is never treated as the delivery name.\nconst root=$input.first().json||{};\nconst body=root.body||root;\nconst p=body.payload||body;\nconst chat_id=p.from||p.chatId||body.chatId||null;\nconst text=String(p.body||p._data?.body||body.message_text||'').trim();\n// Quoted/replied-to WhatsApp text is context only, never the customer's words.\nconst quoted_text=String(p._data?.quotedMsg?.body||p._data?.quotedMessage?.body||p.quotedMsg?.body||p.quotedMessage?.body||body.quoted_text||'').trim()||null;\nconst message_id=p.id||body.message_id||null;\nconst sd=$getWorkflowStaticData('global');\nsd.seen_message_ids=sd.seen_message_ids||{};\nlet is_duplicate=false;\nif(message_id){\n  if(sd.seen_message_ids[message_id]) is_duplicate=true;\n  sd.seen_message_ids[message_id]=Date.now();\n  const cutoff=Date.now()-7*24*3600*1000;\n  for(const k of Object.keys(sd.seen_message_ids)) if(sd.seen_message_ids[k]<cutoff) delete sd.seen_message_ids[k];\n}\nconst is_lid=Boolean(chat_id&&String(chat_id).endsWith('@lid'));\nconst phone=(!is_lid&&chat_id&&String(chat_id).endsWith('@c.us'))?String(chat_id).replace(/\\D/g,''):null;\nconst normalized_message={\n  message_text:text, message_id, chat_id, whatsapp_chat_id:chat_id, reply_to_chat_id:chat_id,\n  from:chat_id, is_lid, customer_phone:phone,\n  display_name:p._data?.notifyName||p.notifyName||null, quoted_text,\n  was_audio:p.was_audio===true, source:'whatsapp'\n};\nreturn [{json:{normalized_message,is_duplicate}}];\n"
+      },
+      "id": "525153b8-ba01-4f48-9524-9e48ece62d9f",
+      "name": "6 Normalize + Dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f33deead-7eb1-4532-833c-6b2c12ce8256",
+              "leftValue": "={{ $json.is_duplicate === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6042fa4a-ccf5-46e4-823c-d11179eb2713",
+      "name": "7 IF - Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst msg=$input.first().json.normalized_message||{};\nconst raw=String(msg.message_text||'').trim();\nconst norm=s=>String(s||'').replace(/[ً-ٰٟـ]/g,'').replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[؟?!.,،]/g,' ').replace(/\\s+/g,' ').trim().toLowerCase();\nconst t=norm(raw);\nconst replies={\n 'السلام عليكم':'وعليكم السلام ورحمة الله وبركاته، أقدر أساعدك إزاي النهارده؟',\n 'السلام عليكم ورحمه الله':'وعليكم السلام ورحمة الله وبركاته، أقدر أساعدك إزاي النهارده؟',\n 'السلام عليكم ورحمه الله وبركاته':'وعليكم السلام ورحمة الله وبركاته، أقدر أساعدك إزاي النهارده؟',\n 'اهلا':'أهلًا بيك، أقدر أساعدك إزاي النهارده؟','اهلا وسهلا':'أهلًا وسهلًا بيك، أقدر أساعدك إزاي النهارده؟',\n 'مرحبا':'مرحبًا بيك، أقدر أساعدك إزاي النهارده؟',\n 'صباح الخير':'صباح النور، أقدر أساعدك إزاي النهارده؟','مساء الخير':'مساء النور، أقدر أساعدك إزاي النهارده؟',\n 'انت مين':'أنا مساعد الصيدلية على واتساب، بنظّم الطلبات والاستفسارات والصيدلي بيأكد التوفر والسعر.',\n 'مين انت':'أنا مساعد الصيدلية على واتساب، بنظّم الطلبات والاستفسارات والصيدلي بيأكد التوفر والسعر.',\n 'شكرا':'العفو، تحت أمرك.','شكرا لك':'العفو، تحت أمرك.','شكرا ليك':'العفو، تحت أمرك.'\n};\nlet reply=replies[t]||'';\nif(reply&&msg.was_audio) reply='سمعت الريكورد. '+reply;\nreturn [{json:{normalized_message:msg,is_fixed_reply:Boolean(reply),\n  order:{chat_id:msg.chat_id,reply_to_chat_id:msg.chat_id,whatsapp_chat_id:msg.chat_id,reply_text:reply}}}];\n"
+      },
+      "id": "9fc1c6ae-357f-4976-969a-a2b9bbe747fb",
+      "name": "8 Fixed Reply Router (no AI)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b58a65ac-7150-4e1e-b388-27468c871d75",
+              "leftValue": "={{ $json.is_fixed_reply === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "19ef0775-3f92-4c73-8507-e83409d40250",
+      "name": "9 IF - Fixed Reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1598566665,
+          "mode": "list",
+          "cachedResultName": "Inventory",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit#gid=1598566665"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        160
+      ],
+      "id": "74db3638-a542-415b-8b4d-9633cff9ba6b",
+      "name": "10 Read Inventory Sheet",
+      "notes": "Production deterministic inventory source. Connect Google credential and select Inventory tab, then enable. While disabled, demo/sample rows in the fuzzy node keep manual filming runnable. When enabled, its rows replace the order item, so the fuzzy node retrieves the order explicitly from Validate + Build Order."
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Deterministic check BEFORE the AI. Scans the current message against every\n// sheet row (Arabic/English names + strength/form/category; never aliases),\n// tolerating Egyptian spelling,\n// missing/extra/swapped letters for ANY medicine in the sheet.\nconst rows=$input.all().map(i=>i.json).filter(r=>r&&(r.medicine_id||r.name_ar||r.name_en));\nconst msg=$('8 Fixed Reply Router (no AI)').first().json.normalized_message||{};\nconst raw=String(msg.message_text||'');\nconst norm=s=>String(s||'').normalize('NFKD').replace(/[ً-ٰٟـ]/g,'').replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/ؤ/g,'و').replace(/ئ/g,'ي')\n .replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).toLowerCase().replace(/[^a-z0-9\\u0600-\\u06FF]+/g,' ').replace(/\\s+/g,' ').trim();\n// Google-like spell correction, with the SHEET as the dictionary.\n// Dictionary tokens come only from name_ar/name_en + strength/form/category\n// (aliases are never read). For each customer token we generate candidates\n// SymSpell-style (deletion variants of dictionary words intersected with\n// deletion variants of the typed word), then rank them by weighted\n// Damerau-Levenshtein distance where common Arabic letter confusions\n// (س/ص، ت/ط، د/ض، ز/ذ/ظ، ح/ه، ق/ك، همزات) and dropped long vowels (ا/و/ي)\n// cost less than a real letter change, plus skeleton/prefix bonuses.\n// A correction is accepted only when it is clearly the best candidate;\n// close rivals stay uncorrected and surface later as numbered options.\n// Distinct variants (Extra vs Advance) are separate dictionary words far\n// apart in distance, so one is never corrected into the other.\nconst CONFUSE=[['س','ص'],['ت','ط'],['د','ض'],['ز','ذ'],['ز','ظ'],['ذ','ظ'],['ح','ه'],['ح','خ'],['ع','ا'],['ق','ك'],['ف','ڤ'],['ب','پ'],['ج','ش'],['ث','س'],['ث','ت']];\nconst confuseCost=(a,b)=>CONFUSE.some(([x,y])=>(a===x&&b===y)||(a===y&&b===x))?0.35:null;\nconst softChar=ch=>'اويھه'.includes(ch);\nfunction lev(a,b){const m=a.length,n=b.length;if(!m)return n;if(!n)return m;\n const dp=Array.from({length:m+1},(_,i)=>[i,...Array(n).fill(0)]);\n for(let j=0;j<=n;j++)dp[0][j]=j;\n for(let i=1;i<=m;i++)for(let j=1;j<=n;j++){\n  const sub=a[i-1]===b[j-1]?0:(confuseCost(a[i-1],b[j-1])??((softChar(a[i-1])&&softChar(b[j-1]))?0.6:1));\n  dp[i][j]=Math.min(dp[i-1][j]+(softChar(a[i-1])?0.7:1),dp[i][j-1]+(softChar(b[j-1])?0.7:1),dp[i-1][j-1]+sub);\n  if(i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])dp[i][j]=Math.min(dp[i][j],dp[i-2][j-2]+0.6);}\n return dp[m][n];}\n// Skeleton collapses repeated letters: اكسترااا / بندوول / panadoll still\n// match اكسترا / بندول / panadol. Phonetic skeleton also folds confusable\n// Arabic letters so ادفانص ~ ادفانس and سيتال ~ صيتال.\nconst skel=s=>String(s||'').replace(/(.)\\1+/g,'$1');\nconst phon=s=>skel(String(s||'').replace(/[صث]/g,'س').replace(/ط/g,'ت').replace(/ض/g,'د').replace(/[ذظ]/g,'ز').replace(/ح/g,'ه').replace(/ق/g,'ك').replace(/ڤ/g,'ف'));\nfunction tokSim(a,b){if(a===b)return 1;if(skel(a)===skel(b))return 0.97;if(phon(a)===phon(b))return 0.94;\n const d=lev(a,b);const max=Math.max(a.length,b.length);\n let sim=max<=3?(d<=1?0.8:0):Math.max(0,1-d/max);\n const ds=lev(skel(a),skel(b));const maxs=Math.max(skel(a).length,skel(b).length);\n sim=Math.max(sim,maxs<=3?(ds<=1?0.8:0):Math.max(0,1-ds/maxs));\n // Prefix bonus (Google-style): typed word is a prefix of the dictionary\n // word or shares a long common prefix.\n let pre=0;while(pre<Math.min(a.length,b.length)&&a[pre]===b[pre])pre++;\n if(pre>=3)sim=Math.min(0.96,sim+0.02*pre);\n return sim;}\nconst rawToks=s=>norm(s).split(' ').filter(Boolean).map(t=>(t.length>=5&&t.startsWith('ال'))?t.slice(2):t);\n// Build the dictionary from the sheet only.\nconst DICT=new Set();\nfor(const r of rows)for(const nm of [r.name_ar,r.name_en,r.strength,r.form,r.category,r.use,r.indication,r['الاستخدام'],r['الفئة'],r['نوع الدواء']].filter(Boolean))\n  for(const t of rawToks(nm))if(t.length>=2)DICT.add(t);\n// Deletion-variant index (SymSpell): every dictionary word is indexed under\n// itself and its 1- and 2-deletion variants, so candidate generation for a\n// misspelled token is a few map lookups, not a scan of the whole sheet.\nconst delIndex=new Map();\nfunction deletions(w,depth,out){out=out||new Set([w]);if(depth<=0)return out;\n for(let i=0;i<w.length;i++){const d=w.slice(0,i)+w.slice(i+1);if(d&&!out.has(d)){out.add(d);deletions(d,depth-1,out);}}return out;}\nfor(const w of DICT)for(const v of deletions(w,w.length>=6?2:1)){\n  if(!delIndex.has(v))delIndex.set(v,new Set());delIndex.get(v).add(w);}\nconst SPELL_STOP=new Set(['عاوز','عايز','عاوزه','عايزه','اطلب','طلب','هات','ابعت','موجود','عندك','عندكم','متوفر','سعر','السعر','بكام','كام','طب','طيب','لو','سمحت','فضلك','شوف','دواء','دوا','علاج','حاجه','توصيل','دليفري','عنوان','اسمي','اسم','price','cost','available','please','want','need']);\nfunction correctTok(t){\n  if(!t||t.length<4||DICT.has(t)||SPELL_STOP.has(t)||/^\\d/.test(t))return t;\n  const cand=new Set();\n  for(const v of deletions(t,t.length>=6?2:1)){const hit=delIndex.get(v);if(hit)for(const w of hit)cand.add(w);}\n  // Also same-phonetic-skeleton dictionary words (letter-confusion typos\n  // that deletion variants may miss).\n  for(const w of DICT)if(Math.abs(w.length-t.length)<=2&&phon(w)===phon(t))cand.add(w);\n  if(!cand.size)return t;\n  const ranked=[...cand].map(w=>({w,s:tokSim(t,w)})).sort((a,b)=>b.s-a.s);\n  const best=ranked[0],second=ranked[1];\n  const threshold=t.length>=7?0.68:0.72;\n  if(best.s>=threshold&&(!second||best.s-second.s>=0.04||skel(best.w)===skel(t)||phon(best.w)===phon(t)))return best.w;\n  return t;\n}\n// Split words typed joined together (باندولاكسترا / panadolextra) using only\n// dictionary vocabulary, so no medicine is invented by the split.\nfunction splitJoined(t){\n  if(t.length<7||DICT.has(t))return [t];\n  let bestSplit=null,bestScore=0;\n  for(let i=3;i<=t.length-3;i++){\n    const a=t.slice(0,i),b=t.slice(i);\n    const ca=correctTok(a),cb=correctTok(b);const sa=DICT.has(a)?1:(ca===a?0:tokSim(a,ca)), sb=DICT.has(b)?1:(cb===b?0:tokSim(b,cb));\n    if(sa>=0.8&&sb>=0.8&&sa+sb>bestScore){bestScore=sa+sb;bestSplit=[a,b];}\n  }\n  if(bestSplit)return bestSplit;\n  return [t];\n}\nconst toks=s=>rawToks(s).flatMap(splitJoined).map(correctTok);\nconst msgToks=toks(raw); const msgSet=new Set(msgToks);\nfunction phraseScore(phrase){\n  const pt=toks(phrase); if(!pt.length)return 0;\n  // every phrase token must match some message token (exact or fuzzy)\n  let sum=0;\n  for(const p of pt){let best=0;for(const m of msgToks)best=Math.max(best,tokSim(p,m));if(best<0.62)return 0;sum+=best;}\n  return sum/pt.length;\n}\n// General specificity rule (not a one-word patch): a recognizable variant\n// token in the customer's message (Extra vs Advance are completely different\n// words, even with an extra/missing letter, e.g. اكستراس) must outweigh a\n// short generic brand name. Rank therefore rewards how many meaningful\n// name tokens matched, not only average similarity: a specific two-token\n// match at 0.93 beats a generic one-token brand name at 1.00.\n// Meaningful message tokens = everything except request/stop words. A\n// candidate that leaves a meaningful token unexplained (e.g. brand-only\n// brand name «بانادول» when the customer also wrote a variant like اكيسترا) is\n// penalized, so name+variant beats brand-only even when the variant is\n// misspelled. This is the general rule for any medicine, not a word patch.\nconst STOP_TOKS=new Set(['عاوز','عايز','عاوزه','عايزه','اطلب','طلب','هات','ابعت','موجود','عندك','عندكم','متوفر','فيه','في','سعر','السعر','بكام','كام','طب','طيب','لو','سمحت','من','فضلك','شوف','شوفلي','لي','علي','على','عن','اسال','اسأل','سؤال','العادي','عادة','غالبا','دوا','دواء','الدوا','الدواء','حاجه','حاجة','توصيل','دليفري','عنوان','اسمي','اسم','هو','ده','دي','ايه','إيه','price','cost','available','please','want','need']);\nconst meaningfulIdx=msgToks.map((t,i)=>i).filter(i=>!STOP_TOKS.has(msgToks[i])&&!/^\\d+(mg|g|ml)?$/.test(msgToks[i]));\nfunction phraseMatch(phrase){\n  const pt=toks(phrase); if(!pt.length)return null;\n  let sum=0; const tokenScores=[]; const explained=new Set();\n  for(const p of pt){\n    let best=0,bestIdx=-1;\n    msgToks.forEach((m,i)=>{const s=tokSim(p,m);if(s>best){best=s;bestIdx=i;}});\n    if(best<0.62)return null;\n    sum+=best;tokenScores.push(best);if(bestIdx>=0)explained.add(bestIdx);\n  }\n  const score=sum/pt.length;\n  const specificity=pt.length;\n  const unexplained=meaningfulIdx.filter(i=>!explained.has(i));\n  const coverage=meaningfulIdx.length?explained.size/Math.max(meaningfulIdx.length,1):1;\n  const rank=score+0.22*(specificity-1)-0.35*unexplained.length;\n  return {score,specificity,rank,tokenScores,phrase,unexplained:unexplained.map(i=>msgToks[i]),coverage};\n}\nconst CATEGORY_FIELDS=['category','use','indication','function','medicine_category','الاستخدام','الفئة','فئة','نوع الدواء','التصنيف','تصنيف','دواعي الاستعمال'];\nfunction categoryOf(r){\n  for(const f of CATEGORY_FIELDS){const v=r&&r[f];if(v!=null&&String(v).trim())return String(v).trim();}\n  return null;\n}\nconst label=r=>[r.name_ar||r.name_en,r.strength].filter(Boolean).join(' ').trim();\nconst priceOf=r=>(r.price_egp===''||r.price_egp==null||isNaN(Number(r.price_egp)))?null:Number(r.price_egp);\nconst qtyOf=r=>(r.quantity===''||r.quantity==null||isNaN(Number(r.quantity)))?null:Number(r.quantity);\nconst pub=r=>({medicine_id:r.medicine_id||null,name_ar:r.name_ar||null,name_en:r.name_en||null,strength:r.strength||null,\n  form:r.form||null,category:categoryOf(r),label:label(r),price_egp:priceOf(r),quantity:qtyOf(r),\n  available:qtyOf(r)!=null&&qtyOf(r)>0,requires_prescription:String(r.requires_prescription||'').toUpperCase()==='TRUE'});\n// Matching phrases are derived ONLY from sheet name_ar/name_en plus\n// strength/form/category. The aliases column is never read. The first token\n// of each official name is included so a generic brand request can present\n// that brand's variants instead of assuming one.\nfunction matchPhrases(r){\n  const bases=[r.name_ar,r.name_en].map(x=>String(x||'').trim()).filter(Boolean);\n  const phrases=[];\n  for(const base of bases){\n    phrases.push(base);\n    const brand=rawToks(base)[0]; if(brand)phrases.push(brand);\n    for(const extra of [r.strength,r.form,categoryOf(r)]){\n      const e=String(extra||'').trim(); if(e)phrases.push(base+' '+e);\n    }\n  }\n  return [...new Set(phrases)];\n}\n\n// Hidden pending clarification/selection state (never shown to anyone).\nconst sd=$getWorkflowStaticData('global');\nsd.pending_clarification_by_chat=sd.pending_clarification_by_chat||{};\nsd.pending_selected_by_chat=sd.pending_selected_by_chat||{};\nsd.pending_unavailable_by_chat=sd.pending_unavailable_by_chat||{};\nsd.last_brand_by_chat=sd.last_brand_by_chat||{};\nsd.pending_order_details_by_chat=sd.pending_order_details_by_chat||{};\nconst key=String(msg.chat_id||'');\nconst pend=sd.pending_clarification_by_chat[key];\nconst sel=sd.pending_selected_by_chat[key];\nconst pendUnavail=sd.pending_unavailable_by_chat[key];\nlet inventory_result={status:'no_medicine_named',matched:null,options:[],selected:null};\n\nfunction finish(result){return [{json:{normalized_message:msg,inventory_result:result}}];}\n\n\n// Refresh a remembered item from the CURRENT sheet rows: quantity/price in\n// static data or memory are snapshots and must never override today's sheet.\nfunction refreshItem(item){\n  if(!item)return null;\n  const row=rows.find(r=>(item.medicine_id&&r.medicine_id===item.medicine_id)||label(r)===item.label);\n  return row?pub(row):item;\n}\nconst priceCue=/(بكام|سعر|السعر|price|cost)/i.test(raw);\nconst followupCue=priceCue||/(في العادي|عادة|غالبا|غالبًا|طب|طيب)/i.test(raw);\n// 0) Follow-up price question about a previously checked unavailable item,\n//    or a reply quoting the unavailable message. Re-check the current sheet.\n{\n  let contextItem=null;\n  if(pendUnavail&&pendUnavail.expires_at>Date.now()&&pendUnavail.item)contextItem=pendUnavail.item;\n  if(!contextItem&&msg.quoted_text&&/مش متوفر|غير متوفر|not available/i.test(msg.quoted_text)){\n    // Find which sheet item the quoted unavailable message named.\n    const qtoks=toks(msg.quoted_text);\n    for(const r of rows){\n      const names=matchPhrases(r);\n      const hit=names.some(nm=>{const pt=toks(nm);return pt.length&&pt.every(t=>qtoks.some(q=>tokSim(t,q)>=0.85));});\n      if(hit){contextItem=pub(r);break;}\n    }\n  }\n  if(contextItem&&(followupCue||msg.quoted_text)){\n    // Only when the current message does not explicitly name a different medicine.\n    let namesDifferent=false;\n    for(const r of rows){\n      if(contextItem.medicine_id&&r.medicine_id===contextItem.medicine_id)continue;\n      const names=matchPhrases(r);\n      if(names.some(nm=>phraseScore(nm)>=0.85)){namesDifferent=true;break;}\n    }\n    if(!namesDifferent){\n      const fresh=refreshItem(contextItem);\n      if(fresh&&fresh.quantity!=null&&fresh.quantity<=0){\n        sd.pending_unavailable_by_chat[key]={item:fresh,expires_at:Date.now()+2*3600*1000};\n        if(sel&&sel.selected&&(sel.selected.medicine_id===fresh.medicine_id||sel.selected.label===fresh.label))delete sd.pending_selected_by_chat[key];\n        return finish({status:'unavailable',matched:fresh,options:[],selected:null,followup_price:priceCue});\n      }\n      if(fresh&&fresh.available){\n        delete sd.pending_unavailable_by_chat[key];\n        return finish({status:'available',matched:fresh,options:[],selected:null,followup_price:priceCue});\n      }\n    }\n  }\n}\n\n// 1) Reply to a clarification: number / الأول / item name.\nif(pend&&pend.expires_at>Date.now()&&Array.isArray(pend.options)&&pend.options.length){\n  const t=norm(raw);\n  const numMap={'1':0,'١':0,'الاول':0,'الأول':0,'2':1,'٢':1,'الثاني':1,'3':2,'٣':2,'الثالث':2,'4':3,'٤':3,'الرابع':3,'5':4,'٥':4,'الخامس':4,'6':5,'٦':5,'السادس':5};\n  let idx=(t in numMap)?numMap[t]:-1;\n  if(idx<0){\n    const cand=pend.options.map((o,i)=>{\n      const ms=[o.name_ar,o.name_en,String(o.label||'').replace(/\\d+\\s*(mg|g|ml)/gi,'')].map(phraseMatch).filter(Boolean);\n      const m=ms.sort((a,b)=>(b.rank-a.rank)||(b.score-a.score))[0];\n      return {i,rank:m?m.rank:0,score:m?m.score:0};\n    }).sort((a,b)=>(b.rank-a.rank)||(b.score-a.score));\n    // Similar option names that score closely: do not guess, keep asking.\n    if(cand.length&&cand[0].score>=0.62&&!(cand[1]&&cand[1].score>=0.62&&cand[0].rank-cand[1].rank<=0.07))idx=cand[0].i;\n  }\n  if(idx>=0&&pend.options[idx]){\n    const chosen=refreshItem(pend.options[idx]);\n    delete sd.pending_clarification_by_chat[key];\n    sd.pending_selected_by_chat[key]={selected:chosen,expires_at:Date.now()+2*3600*1000};\n    return finish({status:'selected',matched:chosen,options:[],selected:chosen,selection_reply:true,awaiting_order_details:true,pending_order_details:sd.pending_order_details_by_chat[key]||null});\n  }\n}\n// 2) Previously selected item carried into an order-details message.\nconst orderCue=/(اطلب|عاوز|عايز|هات|ابعت|توصيل|دليفري|عنوان|اسمي)/i.test(raw);\nif(sel&&sel.expires_at>Date.now()&&sel.selected){\n  // If this message names a (possibly different) medicine, fall through to scan.\n  let namesSomething=false;\n  for(const r of rows){const names=matchPhrases(r);\n    if(names.some(n=>phraseScore(n)>=0.85)){namesSomething=true;break;}}\n  if(!namesSomething){\n    const freshSel=refreshItem(sel.selected);\n    if(freshSel&&freshSel.quantity!=null&&freshSel.quantity<=0){\n      delete sd.pending_selected_by_chat[key];\n      delete sd.pending_order_details_by_chat[key];\n      sd.pending_unavailable_by_chat[key]={item:freshSel,expires_at:Date.now()+2*3600*1000};\n      return finish({status:'unavailable',matched:freshSel,options:[],selected:null,followup_price:priceCue});\n    }\n    // Refresh expiry while the customer is completing this order; a\n    // name/address-only message must never reset the conversation.\n    sd.pending_selected_by_chat[key]={selected:freshSel,expires_at:Date.now()+2*3600*1000};\n    return finish({status:'selected',matched:freshSel,options:[],selected:freshSel,selection_reply:false,awaiting_order_details:true,pending_order_details:sd.pending_order_details_by_chat[key]||null});\n  }\n}\n// 2b) Variant-only message (e.g. just «اكيسترا»): a token that appears as a\n// non-brand token in sheet names, with no brand named. With pending\n// clarification / previous brand context, pick that brand's variant type;\n// without context, ask which medicine — never dosage wording.\n{\n  const variantRows=new Map(); // canonical variant token -> rows containing it\n  for(const r of rows){\n    const names=[r.name_ar,r.name_en].filter(Boolean);\n    for(const nm of names){\n      const pt=toks(nm);\n      pt.slice(1).forEach(t=>{if(!STOP_TOKS.has(t)&&!/^\\d/.test(t)){if(!variantRows.has(t))variantRows.set(t,[]);if(!variantRows.get(t).includes(r))variantRows.get(t).push(r);}});\n    }\n  }\n  const meaningful=meaningfulIdx.map(i=>msgToks[i]);\n  const variantToks=meaningful.filter(t=>variantRows.has(t));\n  const brandNamed=rows.some(r=>{const b=toks(r.name_ar||r.name_en)[0];return b&&meaningful.some(t=>tokSim(b,t)>=0.8);});\n  if(meaningful.length&&variantToks.length===meaningful.length&&!brandNamed){\n    const vt=variantToks[0];\n    const cands=variantRows.get(vt)||[];\n    // Pending clarification options first.\n    if(pend&&pend.expires_at>Date.now()&&Array.isArray(pend.options)){\n      const hit=pend.options.find(o=>cands.some(r=>(o.medicine_id&&r.medicine_id===o.medicine_id)||label(r)===o.label));\n      if(hit){\n        const chosen=refreshItem(hit);\n        delete sd.pending_clarification_by_chat[key];\n        sd.pending_selected_by_chat[key]={selected:chosen,expires_at:Date.now()+2*3600*1000};\n        return finish({status:chosen.available?'selected':'unavailable',matched:chosen,options:[],selected:chosen.available?chosen:null,selection_reply:true,awaiting_order_details:chosen.available,followup_price:priceCue,pending_order_details:sd.pending_order_details_by_chat[key]||null});\n      }\n    }\n    // Previous brand context: selected / unavailable / last brand seen.\n    let brandTok=null;\n    const ctxItem=(sel&&sel.selected)||(pendUnavail&&pendUnavail.item)||null;\n    if(ctxItem)brandTok=toks(ctxItem.name_ar||ctxItem.name_en||ctxItem.label||'')[0]||null;\n    if(!brandTok&&sd.last_brand_by_chat[key]&&sd.last_brand_by_chat[key].expires_at>Date.now())brandTok=sd.last_brand_by_chat[key].brand;\n    if(brandTok){\n      const row=cands.find(r=>toks(r.name_ar||r.name_en)[0]===brandTok);\n      if(row){\n        const chosen=pub(row);\n        if(chosen.available){delete sd.pending_unavailable_by_chat[key];sd.pending_selected_by_chat[key]={selected:chosen,expires_at:Date.now()+2*3600*1000};}\n        else sd.pending_unavailable_by_chat[key]={item:chosen,expires_at:Date.now()+2*3600*1000};\n        return finish({status:chosen.available?'selected':'unavailable',matched:chosen,options:[],selected:chosen.available?chosen:null,selection_reply:true,awaiting_order_details:chosen.available,followup_price:priceCue,pending_order_details:sd.pending_order_details_by_chat[key]||null});\n      }\n    }\n    const variantLabel=vt==='extra'?'اكسترا':(vt==='advance'?'أدفانس':vt);\n    return finish({status:'variant_only',matched:null,options:[],selected:null,variant:vt,variant_label:variantLabel});\n  }\n}\n// 3) Scan sheet with specificity-aware ranking.\nconst scored=[];\nfor(const r of rows){\n  const names=matchPhrases(r);\n  let best=null;\n  for(const n of names){\n    const m=phraseMatch(n);\n    if(m&&(!best||m.rank>best.rank||(m.rank===best.rank&&m.score>best.score)))best={...m,bestName:n};\n  }\n  if(best&&best.score>=0.62)scored.push({row:r,score:best.score,specificity:best.specificity,rank:best.rank,bestName:best.bestName,unexplained:best.unexplained,coverage:best.coverage});\n}\nscored.sort((a,b)=>(b.rank-a.rank)||(b.specificity-a.specificity)||(b.score-a.score));\n\n// 3a) Function/category request (e.g. عاوز دوا كحة): list available sheet\n// items whose category/use column matches. Category text comes only from\n// the sheet; this is a catalogue listing, not a medical recommendation.\n// Only when no specific medicine (specificity >= 2) was named.\nconst specificNamed=scored.some(s=>s.specificity>=2);\nif(!specificNamed){\n  const catCue=/(دوا|دواء|علاج|حاجه|حاجة|عاوز|عايز|فيه|عندك|عندكم|متوفر)/i.test(raw);\n  if(catCue){\n    const genericCatToks=new Set(['دواء','دوا','علاج','medicine','drug']);\n    const catMatches=[];\n    for(const r of rows){\n      const cat=categoryOf(r); if(!cat||qtyOf(r)<=0)continue;\n      const catToks=toks(cat).filter(t=>!genericCatToks.has(t));\n      if(!catToks.length)continue;\n      // Every meaningful category token must be recognizable in the message\n      // (fuzzy, so كحه/كحة and small typos still work).\n      const sims=catToks.map(ct=>Math.max(0,...msgToks.map(m=>tokSim(ct,m))));\n      if(sims.every(s=>s>=0.72))catMatches.push({row:r,cat,score:sims.reduce((a,b)=>a+b,0)/sims.length});\n    }\n    if(catMatches.length){\n      catMatches.sort((a,b)=>b.score-a.score);\n      const opts=catMatches.slice(0,6).map(x=>pub(x.row));\n      const categoryLabel=catMatches[0].cat;\n      sd.pending_clarification_by_chat[key]={options:opts,expires_at:Date.now()+2*3600*1000};\n      return finish({status:'category_options',matched:null,options:opts,selected:null,category_query:categoryLabel});\n    }\n  }\n}\n\nif(scored.length){\n  const top=scored[0];\n  // Generic brand-only rule: «عاوز اطلب باندول» names a brand, not a type.\n  // Never assume Advance/Extra/etc. — even if the top-scored row is the\n  // unavailable one. Present every available type of that brand for choice;\n  // if only one type is available, still ask the customer to confirm it;\n  // if none is available, list the types as unavailable without picking one.\n  const genericBrandOnly=top.specificity===1&&!(top.unexplained&&top.unexplained.length)&&meaningfulIdx.length===1;\n  if(genericBrandOnly){\n    const brand=toks(top.bestName||top.row.name_ar||top.row.name_en)[0];\n    const famRows=rows.filter(r=>toks(r.name_ar||r.name_en)[0]===brand);\n    const isMultiType=famRows.length>1||famRows.some(r=>toks(r.name_ar||r.name_en).length>1);\n    if(isMultiType){\n      const strengthTok=msgToks.find(t=>/^\\d+(mg|g|ml)?$/.test(t));\n      const fam=famRows.filter(r=>!strengthTok||norm(r.strength||'').replace(/\\s+/g,'').includes(strengthTok));\n      const avail=fam.filter(r=>qtyOf(r)>0).map(pub).slice(0,6);\n      sd.last_brand_by_chat[key]={brand,expires_at:Date.now()+2*3600*1000};\n      delete sd.pending_selected_by_chat[key];\n      delete sd.pending_order_details_by_chat[key];\n      if(avail.length){\n        sd.pending_clarification_by_chat[key]={options:avail,expires_at:Date.now()+2*3600*1000};\n        return finish({status:'ambiguous',generic_brand:true,brand,matched:null,options:avail,selected:null,match_debug:scored.slice(0,4).map(s=>({label:label(s.row),best_name:s.bestName,score:+s.score.toFixed(3),rank:+s.rank.toFixed(3),specificity:s.specificity,unexplained:s.unexplained||[]}))});\n      }\n      delete sd.pending_clarification_by_chat[key];\n      return finish({status:'generic_unavailable',generic_brand:true,brand,matched:null,options:fam.map(pub).slice(0,6),selected:null});\n    }\n  }\n  // Ambiguous when another available row is genuinely close at the same\n  // specificity (similar letters/names): present options, never guess.\n  // A generic brand-only name (specificity 1) is NOT a rival when the\n  // message contains a recognizable specific variant token (specificity>=2).\n  let rivals=scored.filter(s=>s!==top&&qtyOf(s.row)>0&&s.specificity===top.specificity&&\n    (top.rank-s.rank<=0.07||top.score-s.score<=0.05));\n  // Generic brand only (e.g. just \"باندول\"): every available type of that\n  // brand is a rival, even if its full name has extra tokens not in message.\n  if(top.specificity===1){\n    const brand=toks(top.row.name_ar||top.row.name_en)[0];\n    const fam=rows.filter(r=>r!==top.row&&qtyOf(r)>0&&toks(r.name_ar||r.name_en)[0]===brand)\n      .map(r=>({row:r,score:top.score,specificity:1,rank:top.rank}));\n    rivals=[...rivals,...fam.filter(f=>!rivals.some(r=>r.row===f.row))];\n  }\n  const topPub=pub(top.row);\n  if(rivals.length&&topPub.available){\n    const opts=[topPub,...rivals.map(s=>pub(s.row))].filter(o=>o.available).slice(0,6);\n    if(opts.length>1){\n      sd.pending_clarification_by_chat[key]={options:opts,expires_at:Date.now()+2*3600*1000};\n      sd.last_brand_by_chat[key]={brand:toks(top.row.name_ar||top.row.name_en)[0],expires_at:Date.now()+2*3600*1000};\n      inventory_result={status:'ambiguous',matched:null,options:opts,selected:null,match_debug:scored.slice(0,4).map(s=>({label:label(s.row),best_name:s.bestName,score:+s.score.toFixed(3),rank:+s.rank.toFixed(3),specificity:s.specificity,unexplained:s.unexplained||[]}))};\n      return finish(inventory_result);\n    }\n  }\n  sd.last_brand_by_chat[key]={brand:toks(top.row.name_ar||top.row.name_en)[0],expires_at:Date.now()+2*3600*1000};\n  inventory_result={status:topPub.available?'available':'unavailable',matched:topPub,options:[],selected:null,followup_price:priceCue,match_debug:scored.slice(0,4).map(s=>({label:label(s.row),best_name:s.bestName,score:+s.score.toFixed(3),rank:+s.rank.toFixed(3),specificity:s.specificity,unexplained:s.unexplained||[]}))};\n  if(topPub.available){\n    delete sd.pending_unavailable_by_chat[key];\n    // Critical order-completion state: a direct available match is the\n    // customer's selected item. The bot asks for name/address next, so the\n    // following name/address-only message must complete THIS order instead\n    // of being treated as a new general conversation.\n    sd.pending_selected_by_chat[key]={selected:topPub,expires_at:Date.now()+2*3600*1000};\n    inventory_result.selected=topPub;\n    inventory_result.awaiting_order_details=true;\n    inventory_result.pending_order_details=sd.pending_order_details_by_chat[key]||null;\n  }else{\n    sd.pending_unavailable_by_chat[key]={item:topPub,expires_at:Date.now()+2*3600*1000};\n    if(sel&&sel.selected&&(sel.selected.medicine_id===topPub.medicine_id||sel.selected.label===topPub.label)){\n      delete sd.pending_selected_by_chat[key];\n      delete sd.pending_order_details_by_chat[key];\n    }\n  }\n  return finish(inventory_result);\n}\nreturn finish(inventory_result);\n"
+      },
+      "id": "7dd9fee5-8381-4cf4-be53-4aa32801b89e",
+      "name": "11 Inventory Check Before AI",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify({customer_message:$json.normalized_message.message_text, was_audio:$json.normalized_message.was_audio, inventory_result:$json.inventory_result}) }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are the pharmacy WhatsApp assistant. You receive the customer message AND a deterministic inventory_result already checked against the pharmacy sheet. Reply in short natural Egyptian Arabic.\nSTRICT RULES:\n- Never diagnose, never recommend a medicine or dosage, never suggest substitutes/interactions. Medical/dosage questions: needs_pharmacist=true and reply only that the pharmacist will reply here.\n- Never invent stock, price, category/use, or a medicine. Use ONLY inventory_result for availability/price. If inventory_result.status is \"available\", say it is available and give price_egp if not null. If \"unavailable\", say it is not available now. If \"ambiguous\", ask the customer to choose from options (with prices if present). If \"selected\" or awaiting_order_details is true, this is order completion for that exact item: extract customer_name/address from the current message and use intent \"order\"; never greet or restart the conversation. If \"no_medicine_named\", do not assume any medicine from memory; ask for the medicine name/type, or collect order details.\n- Extract customer_name and address ONLY from the current customer message (unlabeled Egyptian text is fine, e.g. \"احمد محمد السيد حي الجامعة مصر الجديدة\"). Never use a WhatsApp profile name.\n- intent: order | availability | medical_question | talk_to_pharmacist | general.\n- reply_text: the exact customer-facing reply. Never reply with only \"تمام\".\nOUTPUT FORMAT (critical): Return ONLY one valid JSON object matching exactly these fields: {\"intent\":\"availability\",\"customer_name\":\"\",\"address\":\"\",\"needs_pharmacist\":false,\"reply_text\":\"...\"}. No markdown, no code fences, no Arabic or any text outside the JSON. Put the Arabic customer reply only inside reply_text. Use empty strings \"\" for unknown customer_name/address, never null."
+        }
+      },
+      "id": "72c124ec-5881-4668-911a-201b8f826ef2",
+      "name": "12 AI Agent (after inventory check)",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [
+        1760,
+        160
+      ],
+      "onError": "continueRegularOutput",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        380
+      ],
+      "id": "394c9d95-4211-4737-b63a-95a0df097ee9",
+      "name": "Groq Chat Model"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.normalized_message.whatsapp_chat_id || $json.normalized_message.from }}",
+        "contextWindowLength": 10
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [
+        1540,
+        380
+      ],
+      "id": "05b45011-817e-4f1f-82ea-ab31a33ee767",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"intent\": \"availability\",\n  \"customer_name\": \"\",\n  \"address\": \"\",\n  \"needs_pharmacist\": false,\n  \"reply_text\": \"موجود بانادول أدفانس 500mg.\"\n}"
+      },
+      "id": "f30078cf-daf9-416a-bdde-b84cfafc4ede",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Deterministic guard after the AI: the sheet result wins over AI wording.\nconst input=$input.first().json||{};\nlet ai={};\n// Groq/parser failure must never stop the customer reply: deterministic\n// sheet logic below builds the answer when AI output is missing/malformed.\nconst aiError=Boolean(input.error||input.__error||input.errorMessage);\nif(input.output&&typeof input.output==='object')ai=input.output;\nelse if(typeof input.output==='string'){\n  const txt=input.output.trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');\n  try{ai=JSON.parse(txt);}catch{ai=txt?{reply_text:txt}:{};}\n}\nelse if(input.intent||input.reply_text)ai=input;\nif(aiError)ai={};\nconst prev=$('11 Inventory Check Before AI').first().json||{};\nconst msg=prev.normalized_message||{};\nconst inv=prev.inventory_result||{status:'no_medicine_named',options:[]};\nconst raw=String(msg.message_text||'');\nconst TELEGRAM_CHAT_ID=6052933701;\nconst DELIVERY_FEE=15;\nconst priceTxt=p=>(p==null?'':' بسعر '+p+' جنيه');\nconst optionTxt=o=>o.label+(o.form?' ('+o.form+')':'')+(o.category?' — '+o.category:'')+priceTxt(o.price_egp);\nconst catTxtOf=o=>(o&&o.category?' ('+o.category+')':'');\nconst advice=/(جرعة|جرعات|اعراض|أعراض|تشخيص|ينفع\\s*(اخد|آخد)|اخد\\s*ايه|أخد\\s*إيه|علاج|بديل|تفاعل|حساسية|حمل|حامل|رضاعة|وجع|الم\\s|ألم|حرارة|سخونية|dosage|symptom|diagnos|should i take|substitute|side effect|pregnan|breastfeed)/i;\nconst medical=Boolean(ai.needs_pharmacist)||['medical_question','talk_to_pharmacist'].includes(ai.intent)||advice.test(raw);\nconst clean=s=>{const t=String(s||'').trim();return t||null;};\nlet name=clean(ai.customer_name), address=clean(ai.address);\n// Delivery contact phone: explicit Egyptian mobile from customer wording only.\nfunction extractPhone(text){\n  const t=String(text||'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d));\n  const m=t.match(/(?:\\+?20|0020)?[\\s\\-]?0?1[0125](?:[\\s\\-]?\\d){8}/);\n  if(!m)return null;\n  let digits=m[0].replace(/\\D/g,'');\n  if(digits.startsWith('0020'))digits=digits.slice(4);\n  else if(digits.startsWith('20')&&digits.length===12)digits=digits.slice(2);\n  if(digits.length===10&&digits.startsWith('1'))digits='0'+digits;\n  return /^01[0125]\\d{8}$/.test(digits)?digits:null;\n}\nlet phone=extractPhone(raw);\nconst rawNoPhone=phone?raw.replace(/(?:\\+?20|0020)?[\\s\\-]?0?1[0125](?:[\\s\\-]?\\d){8}/,' ').replace(/(?:رقم\\s*(?:التليفون|الموبايل|الهاتف)|تليفوني|موبايلي|رقمي)\\s*[:：]?/g,' '):raw;\n// Name/address must appear in the customer's own current wording.\nif(name&&!rawNoPhone.includes(name))name=null;\nif(address&&!address.split(/\\s+/).some(w=>w.length>2&&rawNoPhone.includes(w)))address=null;\n// Deterministic fallback: order completion must not depend on the AI/parser.\n// Handles unlabeled Egyptian text, e.g. «احمد محمد السيد حي الجامعة مصر الجديدة»,\n// a name-only reply, or an address-only reply.\nfunction extractDetails(text){\n  const t=String(text||'').replace(/[،,؛;]+/g,' ').replace(/\\s+/g,' ').trim();\n  if(!t)return {name:null,address:null};\n  const labeledName=t.match(/(?:اسمي|الاسم)\\s*[:：]?\\s*([^\\n]+?)(?=(?:العنوان|عنواني)\\s*[:：]?|$)/i);\n  const labeledAddress=t.match(/(?:العنوان|عنواني)\\s*[:：]?\\s*([^\\n]+)$/i);\n  if(labeledName||labeledAddress)return {\n    name:labeledName?clean(labeledName[1].replace(/^(?:هو|هي)\\s+/,'')):null,\n    address:labeledAddress?clean(labeledAddress[1]):null};\n  const cues=['حي','شارع','مدينة','منطقة','عمارة','برج','شقة','الدور','بجوار','امام','أمام','خلف','مصر الجديدة','مدينة نصر','التجمع','المعادي','الجيزة','القاهرة','الاسكندرية','الإسكندرية','المنصورة','طنطا','الزقازيق','اسيوط','أسيوط','سوهاج','الاقصر','الأقصر','اسوان','أسوان','بورسعيد','الاسماعيلية','الإسماعيلية','السويس','دمياط','بنها','شبين','المحلة','كفر الشيخ','الفيوم','بني سويف','المنيا','قنا','الغردقة','شرم الشيخ'];\n  let cueAt=-1;\n  for(const cue of cues){\n    const idx=(' '+t+' ').indexOf(' '+cue+' ');\n    if(idx>=0&&(cueAt<0||idx<cueAt))cueAt=idx;\n  }\n  if(cueAt>0){\n    const before=t.slice(0,cueAt).replace(/^(?:عاوز|عايز|اطلب|طلب|تمام|اوك|ok)\\s+/i,'').trim();\n    const after=t.slice(cueAt).trim();\n    const beforeWords=before.split(/\\s+/).filter(Boolean);\n    return {name:(beforeWords.length>=1&&beforeWords.length<=5)?before:null,address:after||null};\n  }\n  if(cueAt===0)return {name:null,address:t};\n  const words=t.split(/\\s+/).filter(Boolean);\n  const requestWords=/^(عاوز|عايز|اطلب|طلب|موجود|سعر|بكام|تمام|شكرا|اهلا|السلام)$/i;\n  if(words.length>=2&&words.length<=4&&words.every(w=>/^[\\u0600-\\u06FFa-zA-Z.'-]+$/.test(w)&&!requestWords.test(w)))\n    return {name:t,address:null};\n  if(/\\d/.test(t)&&words.length>=2)return {name:null,address:t};\n  return {name:null,address:null};\n}\nconst extracted=extractDetails(rawNoPhone);\nif(!name)name=extracted.name;\nif(!address)address=extracted.address;\nif(address)address=clean(address.replace(/01[0125]\\d{8}/g,'').replace(/\\s+/g,' '));\n// Partial details persist with the pending selected item across messages:\n// name first, then address (or the reverse) still completes the same order.\nlet pendingDetails=(inv.pending_order_details&&typeof inv.pending_order_details==='object')?inv.pending_order_details:null;\ntry{\n  const sd=$getWorkflowStaticData('global');\n  sd.pending_order_details_by_chat=sd.pending_order_details_by_chat||{};\n  const dkey=String(msg.chat_id||'');\n  if(!pendingDetails&&sd.pending_order_details_by_chat[dkey]&&sd.pending_order_details_by_chat[dkey].expires_at>Date.now())\n    pendingDetails=sd.pending_order_details_by_chat[dkey];\n  if(pendingDetails){\n    if(!name)name=clean(pendingDetails.customer_name);\n    if(!address)address=clean(pendingDetails.address);\n    if(!phone)phone=extractPhone(pendingDetails.customer_phone||pendingDetails.phone||'');\n  }\n}catch{}\nconst item=inv.selected||inv.matched||null;\n// Selecting by item name («بانادول اكسترا») is not the customer's name.\nif(inv.selection_reply&&name&&item&&(name===item.label||item.label.startsWith(name)||name.startsWith(item.name_ar||'\\0')))name=null;\nlet intent=medical?'medical_question':(ai.intent||'general');\nconst orderCue=/(اطلب|عاوز اطلب|عايز اطلب|هاتلي|ابعتلي|توصيل|دليفري)/i.test(raw)||intent==='order';\nlet reply='',route='general',send_telegram=false,telegram_text='';\nif(medical){\n  route='pharmacist';send_telegram=true;\n  reply='وصل سؤالك للصيدلي، وهيرد عليك هنا.';\n  telegram_text='سؤال للصيدلي\\nالرسالة: '+raw;\n}else if(inv.status==='variant_only'){\n  route='ask_medicine_name';\n  reply=(inv.variant_label||'النوع ده')+' من أي دواء؟ اكتب اسم الدواء مع النوع، زي «باندول '+(inv.variant_label||'')+'».';\n}else if(inv.status==='generic_unavailable'){\n  route='unavailable';\n  const lines=(inv.options||[]).map((o,i)=>(i+1)+'. '+optionTxt(o));\n  reply='للأسف الأنواع دي مش متوفرة حاليًا:\\n'+lines.join('\\n');\n}else if(inv.status==='ambiguous'||inv.status==='category_options'){\n  route='clarification';\n  const lines=inv.options.map((o,i)=>(i+1)+'. '+optionTxt(o));\n  reply=(inv.status==='category_options'\n    ? 'دي الأصناف المتوفرة في الشيت تحت فئة «'+(inv.category_query||'اللي طلبتها')+'»، اختار اللي تقصده:\\n'\n    : inv.generic_brand\n      ? (inv.options.length===1\n        ? 'المتوفر عندنا النوع ده، أكد لي إنه هو اللي تقصده:\\n'\n        : 'عندنا أكتر من نوع، اختار اللي تقصده:\\n')\n      : 'عندنا أكتر من نوع قريبين من اللي كتبته، اختار اللي تقصده:\\n')\n    +lines.join('\\n')+'\\nاكتب الرقم أو اسم النوع، وقول «هو ده».';\n}else if(item&&((inv.status==='unavailable')||(item.quantity!=null&&Number(item.quantity)<=0))){\n  // Quantity 0 always wins: AI/memory can never turn it into موجود.\n  route='unavailable';\n  const priceCueNow=/(بكام|سعر|السعر|في العادي|price|cost)/i.test(raw)||inv.followup_price===true;\n  if(priceCueNow){\n    reply=item.price_egp!=null\n      ? 'للأسف '+item.label+' مش متوفر حاليًا. سعره في الشيت غالبًا '+item.price_egp+' جنيه.'\n      : 'للأسف '+item.label+' مش متوفر حاليًا، وسعره مش مسجل في الشيت.';\n  }else{\n    reply='للأسف '+item.label+' مش متوفر حاليًا.';\n  }\n}else if(item&&(inv.status==='available'||inv.status==='selected')){\n  if(orderCue||name||address||phone||inv.awaiting_order_details||inv.status==='selected'){\n    intent='order';\n    if(name&&address&&phone){route='complete_order';}\n    else{route='collecting_details';\n      const missing=[];\n      if(!name)missing.push('الاسم');\n      if(!address)missing.push('عنوان التوصيل');\n      if(!phone)missing.push('رقم التليفون');\n      if(missing.length===1){\n        reply=missing[0]==='رقم التليفون'\n          ? 'تمام يا '+name+'، ممكن تكتب رقم التليفون؟ الدليفري هيتواصل معاك عليه عشان أكمل طلب '+item.label+'.'\n          : missing[0]==='الاسم'\n            ? 'تمام، ممكن تكتب الاسم؟ عشان أكمل طلب '+item.label+'.'\n            : 'تمام يا '+name+'، ممكن تكتب عنوان التوصيل؟ عشان أكمل طلب '+item.label+'.';\n      }else{\n        reply='تمام، '+item.label+catTxtOf(item)+priceTxt(item.price_egp)+' موجود. ممكن تكتب '+missing.join(' و')+'؟ عشان أكمل الطلب، ورقم التليفون الدليفري هيتواصل معاك عليه.';\n      }\n    }\n  }else{\n    route=inv.selection_reply?'selection_confirmed':'availability';\n    reply=(inv.selection_reply?'تمام، اخترت ':'موجود ')+item.label+catTxtOf(item)+priceTxt(item.price_egp)+'. لو عايز تطلبه ابعت اسمك وعنوان التوصيل ورقم التليفون.';\n  }\n}else{\n  // No medicine named: never assume one from memory.\n  const priceCue=/(بكام|سعر|السعر|price|cost)/i.test(raw);\n  const availCue=/(موجود|عندك|عندكم|متوفر|شوف\\s*لي|شوفلي)/i.test(raw);\n  if(priceCue){route='ask_medicine_name';reply='سعر أي دواء؟ اكتب اسم الدواء والنوع أو التركيز لو تعرفه.';}\n  else if(availCue){route='ask_medicine_name';reply='اكتب اسم الدواء والنوع أو التركيز لو تعرفه، وأنا أتأكد لك.';}\n  else{\n    const aiReply=clean(ai.reply_text);\n    const bare=/^(تمام|حاضر|اوك|ok|okay)[.!؟?\\s]*$/i.test(aiReply||'');\n    reply=(!aiReply||bare)?'أقدر أساعدك إزاي؟ اكتب اسم الدواء أو طلبك بالظبط.':aiReply;\n    route='general';\n  }\n}\n// Save partial name/address with the pending item; never clear the pending\n// selection on a price/availability reply or an AI parse failure.\ntry{\n  const sd=$getWorkflowStaticData('global');\n  sd.pending_order_details_by_chat=sd.pending_order_details_by_chat||{};\n  const dkey=String(msg.chat_id||'');\n  if(item&&(inv.status==='available'||inv.status==='selected')&&(name||address||phone)){\n    sd.pending_order_details_by_chat[dkey]={customer_name:name||null,address:address||null,customer_phone:phone||null,medicine_id:item.medicine_id||null,expires_at:Date.now()+2*3600*1000};\n  }else if(route==='unavailable'){\n    delete sd.pending_order_details_by_chat[dkey];\n  }\n}catch{}\n// Guard: if AI wording contradicts sheet on price/availability we already\n// replaced it above with the deterministic sheet reply.\nif(msg.was_audio&&reply&&!reply.startsWith('سمعت الريكورد'))reply='سمعت الريكورد. '+reply;\nconst order={\n  chat_id:msg.chat_id,reply_to_chat_id:msg.chat_id,whatsapp_chat_id:msg.chat_id,\n  customer_phone:phone||null,customer_name:name,address,\n  item_label:item?item.label:null,medicine_id:item?item.medicine_id:null,ordered_quantity:1,price_egp:item?item.price_egp:null,\n  delivery_fee_egp:DELIVERY_FEE,reply_text:reply,route,intent,\n  telegram_chat_id:TELEGRAM_CHAT_ID,was_audio:msg.was_audio===true,\n  message_text:raw,ai_error:aiError,created_at:new Date().toISOString()\n};\nreturn [{json:{order,normalized_message:msg,inventory_result:inv,\n  is_complete_order:route==='complete_order',\n  send_telegram_alert:send_telegram,\n  telegram_alert:{chat_id:TELEGRAM_CHAT_ID,text:telegram_text}}}];\n"
+      },
+      "id": "7a875abd-7d81-4de3-858b-8ab8ef66e9c6",
+      "name": "13 Decide + Build Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "90ec3125-8cf3-4fc2-a175-a6a63a9a80fc",
+              "leftValue": "={{ $json.is_complete_order === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7f59e2ec-ea86-4ac2-a995-e7f771b590fa",
+      "name": "14 IF - Complete Order?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1286073915,
+          "mode": "list",
+          "cachedResultName": "Orders",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit#gid=1286073915"
+        },
+        "options": {}
+      },
+      "id": "c5e25df2-22be-4b09-964f-67e2edc6845f",
+      "name": "15 Read Orders Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst rows=$input.all().map(i=>i.json).filter(r=>r&&(r.order_uid||r.order_number));\nconst prev=$('13 Decide + Build Reply').first().json||{};\nconst order={...(prev.order||{})};\nconst today=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo'}).format(new Date());\nconst todays=rows.filter(r=>String(r.date||'').slice(0,10)===today);\nconst maxNum=todays.reduce((mx,r)=>Math.max(mx,Number(r.order_number)||0),0);\norder.order_number=maxNum+1; order.order_date=today;\norder.order_uid='ORD-'+today.replace(/-/g,'')+'-'+order.order_number;\nconst price=order.price_egp==null?'':Number(order.price_egp);\nconst row={\n  date:today,order_number:order.order_number,order_uid:order.order_uid,\n  created_at:order.created_at||new Date().toISOString(),\n  customer_name:order.customer_name||'',customer_phone:order.customer_phone||'',\n  whatsapp_chat_id:order.chat_id||'',product:order.item_label||'',medicine_id:order.medicine_id||'',ordered_quantity:Number(order.ordered_quantity)||1,stock_deducted:'FALSE',stock_deducted_at:'',\n  price_egp:price,delivery_fee_egp:order.delivery_fee_egp,\n  total_egp:price===''? '' : price+Number(order.delivery_fee_egp||0),\n  delivery_area:order.address||'',status:'جديد',\n  confirmed_at:'',out_at:'',delivered_at:'',notes:''\n};\n// Clear pending selection now that the order is placed.\ntry{const sd=$getWorkflowStaticData('global');\n  if(sd.pending_selected_by_chat)delete sd.pending_selected_by_chat[String(order.chat_id||'')];\n  if(sd.pending_clarification_by_chat)delete sd.pending_clarification_by_chat[String(order.chat_id||'')];\n  if(sd.pending_order_details_by_chat)delete sd.pending_order_details_by_chat[String(order.chat_id||'')];}catch{}\nreturn [{json:{...row,_order:order}}];\n"
+      },
+      "id": "5480ab36-6636-4847-9d13-d756bf6bdc5a",
+      "name": "16 Assign Daily Number + Prepare Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r={...$input.first().json}; delete r._order; return [{json:r}];"
+      },
+      "id": "6de83d05-4cc5-4dd1-957b-5ad665759f7d",
+      "name": "17 Prepare Append Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2750,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1286073915,
+          "mode": "list",
+          "cachedResultName": "Orders",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit#gid=1286073915"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "04f9dfd6-2ba9-4e7f-b2df-d42376639190",
+      "name": "17 Append Orders Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Runs after Append (complete order) or directly (everything else).\nlet decided={}; try{decided=$('13 Decide + Build Reply').first().json||{};}catch{}\nlet assigned=null; try{assigned=$('16 Assign Daily Number + Prepare Row').first().json||null;}catch{}\nconst isOrder=Boolean(assigned&&assigned._order);\nconst order={...(isOrder?assigned._order:(decided.order||{}))};\nlet send_telegram=false,telegram_text='';\nif(isOrder){\n  const priceTxt=order.price_egp==null?'':'\\nالسعر: '+order.price_egp+' جنيه';\n  const totalTxt=order.price_egp==null?'':'\\nالإجمالي مع التوصيل: '+(Number(order.price_egp)+Number(order.delivery_fee_egp||0))+' جنيه';\n  order.reply_text='تمام، الطلب اتبعت للصيدلية. رقم الطلب '+order.order_number+': '+order.item_label+priceTxt+totalTxt+'\\nالصيدلي هيأكد الطلب ويوصلك تحديث هنا.';\n  if(order.was_audio)order.reply_text='سمعت الريكورد. '+order.reply_text;\n  telegram_text='طلب توصيل جديد رقم '+order.order_number+'\\nالاسم: '+(order.customer_name||'')+'\\nرقم التليفون: '+(order.customer_phone||'')+'\\nالعنوان: '+(order.address||'')+'\\nالدواء: '+(order.item_label||'')+priceTxt+totalTxt;\n  send_telegram=true;\n}else if(decided.send_telegram_alert){\n  send_telegram=true; telegram_text=decided.telegram_alert?.text||'';\n}\nreturn [{json:{order,\n  send_telegram_alert:send_telegram,\n  telegram_alert:{chat_id:order.telegram_chat_id,text:telegram_text,is_order:isOrder,order_number:order.order_number||null,order_date:order.order_date||null,order_uid:order.order_uid||null},\n  send_whatsapp:Boolean(order.chat_id&&String(order.reply_text||'').trim())}}];\n"
+      },
+      "id": "3f98a3bd-8ffa-4f7b-9eb1-f2d727659b13",
+      "name": "18 Build Final Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d371722c-2ae0-4296-95df-0f1bba141e09",
+              "leftValue": "={{ $json.send_telegram_alert === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dd44dd37-5aed-4bea-83b7-d628795565c7",
+      "name": "19 IF - Send Telegram Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2860,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_alert.chat_id }}",
+        "text": "={{ $json.telegram_alert.text }}",
+        "additionalFields": {},
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "={{ 'تم تأكيد طلب ' + $json.order.order_number }}",
+                    "additionalFields": {
+                      "callback_data": "={{ 'ord:confirm:' + String($json.order.order_date || '').replace(/-/g,'') + ':' + $json.order.order_number }}"
+                    }
+                  },
+                  {
+                    "text": "={{ 'طلب ' + $json.order.order_number + ' بيتجهز' }}",
+                    "additionalFields": {
+                      "callback_data": "={{ 'ord:preparing:' + String($json.order.order_date || '').replace(/-/g,'') + ':' + $json.order.order_number }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "={{ 'طلب ' + $json.order.order_number + ' خرج للتوصيل' }}",
+                    "additionalFields": {
+                      "callback_data": "={{ 'ord:out:' + String($json.order.order_date || '').replace(/-/g,'') + ':' + $json.order.order_number }}"
+                    }
+                  },
+                  {
+                    "text": "={{ 'طلب ' + $json.order.order_number + ' اتسلم' }}",
+                    "additionalFields": {
+                      "callback_data": "={{ 'ord:delivered:' + String($json.order.order_date || '').replace(/-/g,'') + ':' + $json.order.order_number }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3080,
+        220
+      ],
+      "id": "031d657c-5b24-4a31-8e10-4bb3182027ee",
+      "name": "20 Telegram - Send Pharmacist Alert",
+      "webhookId": "45ea3df0-f088-43ef-be0c-79ade0396c80"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst sent=$input.first().json||{};\nlet payload={};try{payload=$('18 Build Final Payloads').first().json||{};}catch{}\nconst findId=(o,d=0)=>{if(!o||typeof o!=='object'||d>4)return null;\n  if(o.message_id!=null)return o.message_id;\n  if(o.result?.message_id!=null)return o.result.message_id;\n  for(const v of Object.values(o)){const r=findId(v,d+1);if(r!=null)return r;}return null;};\nconst mid=findId(sent);\nconst tgChat=payload.telegram_alert?.chat_id;\nconst waChat=payload.order?.chat_id;\nif(mid!=null&&tgChat!=null&&waChat){\n  const sd=$getWorkflowStaticData('global');\n  sd.telegram_reply_map=sd.telegram_reply_map||{};\n  sd.telegram_reply_map[String(tgChat)+':'+String(mid)]={\n    whatsapp_chat_id:waChat,order_number:payload.order?.order_number||null,\n    expires_at:Date.now()+30*24*3600*1000};\n}\nreturn [{json:{stored:Boolean(mid!=null&&waChat)}}];\n"
+      },
+      "id": "ee4b4feb-318f-45a8-a9af-49130d1c5aa8",
+      "name": "21 Store Hidden Telegram Mapping",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7c8a4e4d-3e0b-4f39-8755-f3e4bd952948",
+              "leftValue": "={{ $json.send_whatsapp === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b79d161f-a421-4a28-906f-423f7fcf01e4",
+      "name": "22 IF - Send WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2860,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-GATEWAY.up.railway.app/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "REPLACE_WITH_GATEWAY_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "session",
+              "value": "pharmacy"
+            },
+            {
+              "name": "chatId",
+              "value": "={{ $json.order.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.order.reply_text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11ddef39-5d70-4f10-91af-d057dff3a332",
+      "name": "23 Send WhatsApp Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "updates": [
+          "callback_query",
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "64def19a-cd4f-43d2-9b8a-5a008e0f087b",
+      "name": "24 Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        700
+      ],
+      "webhookId": "e966fd92-b1aa-47e0-aeca-1eb9c9dba6ad"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Free Reply -> relay verbatim via hidden mapping. Status command/button -> status lane.\nconst raw=$input.first().json||{};\nconst cb=raw.callback_query||null;\nconst m=raw.message||cb?.message||{};\nlet text=String(raw.message?.text||'').trim();\nconst tgChat=m.chat?.id||raw.message?.chat?.id||null;\nconst replyTo=raw.message?.reply_to_message?.message_id||null;\nconst sd=$getWorkflowStaticData('global');\nconst map=(sd.telegram_reply_map||{})[String(tgChat)+':'+String(replyTo)];\nlet callback=null;\nconst cm=String(cb?.data||'').match(/^ord:(confirm|preparing|out|delivered):(\\d{8}):(\\d+)$/);\nif(cb&&cm){\n  const words={confirm:'تم',preparing:'جاهز',out:'خرج',delivered:'اتسلم'};\n  const d=cm[2];\n  callback={status:cm[1],order_date:d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6,8),order_number:Number(cm[3])};\n  callback.order_uid='ORD-'+d+'-'+callback.order_number;\n  text='طلب '+callback.order_number+' '+words[callback.status];\n}\nconst statusCue=Boolean(callback)||/(طلب\\s*[٠-٩\\d]+\\s*(تم|جاهز|خرج|طلع|اتسلم|في الطريق)|^[٠-٩\\d]+\\s*(تم|خرج|اتسلم)$|^(تمام|جاهز|خرج|اتسلم)$)/i.test(text);\nif(!cb&&replyTo&&map&&map.expires_at>Date.now()&&!statusCue){\n  return [{json:{is_free_reply:true,is_callback:false,\n    order:{chat_id:map.whatsapp_chat_id,reply_to_chat_id:map.whatsapp_chat_id,reply_text:text}}}];\n}\nreturn [{json:{is_free_reply:false,is_callback:Boolean(cb),callback_query_id:cb?.id||null,\n  callback_status:callback?.status||null,callback_order_number:callback?.order_number||null,\n  callback_order_date:callback?.order_date||null,callback_order_uid:callback?.order_uid||null,\n  callback_answer_text:callback?('تمام، اتسجلت حالة طلب '+callback.order_number):'تمام',\n  telegram_text:text,telegram_chat_id:tgChat,\n  telegram_message_id:m.message_id||null,reply_to_message_id:replyTo,\n  mapped_order_number:(map&&map.expires_at>Date.now())?map.order_number:null}}];\n"
+      },
+      "id": "b0c8ba10-21ba-4e96-b883-ed8afe9d7184",
+      "name": "25 Pharmacist Reply Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c6d83636-6c48-42c5-96e1-e8db05273d1c",
+              "leftValue": "={{ $json.is_free_reply === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bf770903-3474-4135-a955-f488f3345725",
+      "name": "26 IF - Pharmacist Free Reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-GATEWAY.up.railway.app/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "REPLACE_WITH_GATEWAY_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "session",
+              "value": "pharmacy"
+            },
+            {
+              "name": "chatId",
+              "value": "={{ $json.order.reply_to_chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.order.reply_text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6ed75c52-c3f3-4c48-9139-a79315d5ede1",
+      "name": "27 Relay Pharmacist Reply to WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1286073915,
+          "mode": "list",
+          "cachedResultName": "Orders",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit#gid=1286073915"
+        },
+        "options": {}
+      },
+      "id": "d7a1fbc7-ddbc-4979-ade9-c6297e66e7b3",
+      "name": "28 Read Orders for Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        660,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst rows=$input.all().map(i=>i.json).filter(r=>r&&(r.order_uid||r.order_number));\nconst gate=$('25 Pharmacist Reply Gate').first().json||{};\nconst text=String(gate.telegram_text||'');\nconst normNum=s=>String(s||'').replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));\nlet num=gate.callback_order_number!=null?Number(gate.callback_order_number):null;const mm=normNum(text).match(/(\\d+)/);if(num==null&&mm)num=Number(mm[1]);\nif(num==null&&gate.mapped_order_number!=null)num=Number(gate.mapped_order_number);\nlet status=null,label='',customer='';\nif(/(اتسلم|تم التسليم)/.test(text)){status='تم التسليم';customer='تم تسليم طلبك رقم '+num+' ✅ بالشفا إن شاء الله.';}\nelse if(/(خرج|طلع|في الطريق)/.test(text)){status='خرج للتوصيل';customer='طلبك رقم '+num+' خرج للتوصيل وهيوصلك قريب.';}\nelse if(/(جاهز|بيتجهز)/.test(text)){status='جاري التجهيز';customer='طلبك رقم '+num+' جاهز وبيتم تجهيزه حاليًا.';}\nelse if(/(تم|تمام)/.test(text)){status='جاري التجهيز';customer='تمام، الصيدلية أكدت طلبك رقم '+num+' وبيتم تجهيزه.';}\nconst today=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo'}).format(new Date());\nlet row=(gate.callback_order_uid?rows.filter(r=>String(r.order_uid||'')===gate.callback_order_uid).pop():null)\n      ||(gate.callback_order_date?rows.filter(r=>Number(r.order_number)===num&&String(r.date||'').slice(0,10)===gate.callback_order_date).pop():null)\n      ||rows.filter(r=>Number(r.order_number)===num&&String(r.date||'').slice(0,10)===today).pop()\n      ||rows.filter(r=>Number(r.order_number)===num).pop()||null;\nconst ok=Boolean(row&&status&&num!=null);\nconst now=new Date().toISOString();\n// Stock is deducted only on pharmacist confirmation (طلب N تم / reply تمام),\n// never at order creation, and only once per order. Static data is the\n// immediate claim; stock_deducted in Orders is the durable record.\nconst isConfirmation=ok&&(gate.callback_status==='confirm'||(/(^|\\s)(تم|تمام)(\\s|$)/.test(text)&&!/(اتسلم|تم التسليم)/.test(text)));\nconst sd=$getWorkflowStaticData('global');\nsd.stock_deducted_by_order=sd.stock_deducted_by_order||{};\nconst orderKey=String(row?.order_uid||((row?.date||today)+':'+num));\nconst alreadyDeducted=Boolean(row&&(String(row.stock_deducted||'').toUpperCase()==='TRUE'||row.stock_deducted===true||Number(row.stock_deducted)===1))||Boolean(sd.stock_deducted_by_order[orderKey]);\nconst deduct_stock=Boolean(isConfirmation&&!alreadyDeducted);\nif(deduct_stock)sd.stock_deducted_by_order[orderKey]={order_number:num,claimed_at:now};\nconst updated=ok?{...row,status,\n  stock_deducted:(alreadyDeducted||deduct_stock)?'TRUE':(row.stock_deducted||'FALSE'),\n  stock_deducted_at:deduct_stock?now:(row.stock_deducted_at||''),\n  confirmed_at:status==='جاري التجهيز'&&!row.confirmed_at?now:(row.confirmed_at||''),\n  out_at:status==='خرج للتوصيل'?now:(row.out_at||''),\n  delivered_at:status==='تم التسليم'?now:(row.delivered_at||'')}:null;\nreturn [{json:{\n  order:{chat_id:row?.whatsapp_chat_id||null,reply_to_chat_id:row?.whatsapp_chat_id||null,reply_text:ok?customer:''},\n  updated_row:updated,\n  send_whatsapp_status:ok, update_order:ok, deduct_stock, is_confirmation:isConfirmation, already_stock_deducted:alreadyDeducted,\n  send_telegram_reaction:ok,\n  telegram_reaction:{chat_id:gate.telegram_chat_id,message_id:gate.telegram_message_id,reaction:[{type:'emoji',emoji:'👍'}]},\n  send_telegram_clarification:!ok,\n  telegram_clarification:{chat_id:gate.telegram_chat_id,\n    text:!status?'دوس زر حالة الطلب أو اكتب زي: طلب 3 تم / طلب 3 خرج / طلب 3 اتسلم':'مش لاقي طلب رقم '+num+' في الشيت.'}\n}}];\n"
+      },
+      "id": "d4e83289-9ffd-496a-a1da-c61f905deaac",
+      "name": "29 Build Status Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3fe7e36b-7ef3-4631-81ed-062d8598000b",
+              "leftValue": "={{ $json.update_order === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3a082f10-b8fe-474e-871b-fe2481dbefe9",
+      "name": "31 IF - Update Order Row?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst u=$input.first().json.updated_row||{};\nreturn [{json:{...u}}];\n"
+      },
+      "id": "5fbbb232-bc5b-4442-8e69-d4081245c5b2",
+      "name": "30 Prepare Updated Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1286073915,
+          "mode": "list",
+          "cachedResultName": "Orders",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit#gid=1286073915"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "order_uid"
+          ],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "de6a23a2-1446-4d0d-8a68-608bac9821a5",
+      "name": "32 Update Orders Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b152a320-86be-4baf-998d-92f47a08c74e",
+              "leftValue": "={{ $json.send_whatsapp_status === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3637673d-c2b2-4a33-9f77-e3d6c01055e9",
+      "name": "33 IF - Send Status WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-GATEWAY.up.railway.app/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "REPLACE_WITH_GATEWAY_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "session",
+              "value": "pharmacy"
+            },
+            {
+              "name": "chatId",
+              "value": "={{ $json.order.reply_to_chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.order.reply_text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "daaa5bb2-acb2-4d5f-a4dc-6cdc8c8ee11e",
+      "name": "34 Send WhatsApp Status Update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "027d919c-671a-43ab-a03d-2c50e0c2b07a",
+              "leftValue": "={{ $json.send_telegram_reaction === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "85c6f525-b52b-4585-a15d-ad668615bff3",
+      "name": "35 IF - Send Reaction?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        1060
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/botREPLACE_WITH_TELEGRAM_BOT_TOKEN/setMessageReaction",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.telegram_reaction.chat_id, message_id: $json.telegram_reaction.message_id, reaction: $json.telegram_reaction.reaction }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        1060
+      ],
+      "id": "3f58aac5-5404-4a3c-98fc-94d1e1122d62",
+      "name": "36 Telegram Reaction 👍",
+      "alwaysOutputData": true,
+      "notes": "Disabled placeholder. Replace token placeholder with your credential/secret handling; never film a token. Sends 👍 reaction meaning تمام after pharmacist confirmation."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "04dfb044-b967-4ef4-9c08-897f301442df",
+              "leftValue": "={{ $json.send_telegram_clarification === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "91d26572-f77b-4782-b1f6-a2035c21ffdd",
+      "name": "36 IF - Telegram Clarification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        1180
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_clarification.chat_id }}",
+        "text": "={{ $json.telegram_clarification.text }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        1180
+      ],
+      "id": "f7158023-1bed-49ce-8c5d-c3ebb965a273",
+      "name": "37 Telegram - Status Clarification",
+      "webhookId": "98886441-b073-45b4-ba68-c3605c257a8d"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "597032f1-2855-4295-b9f1-d53f1dc033d3",
+              "leftValue": "={{ $json.deduct_stock === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b875572d-dd3b-42d6-ba76-d3d372c5b946",
+      "name": "38 IF - Deduct Stock?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1598566665,
+          "mode": "list",
+          "cachedResultName": "Inventory",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit#gid=1598566665"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        940
+      ],
+      "id": "aa6659f4-129d-4101-b556-dd28821ff3e6",
+      "name": "39 Read Inventory for Deduction"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Runs only on first pharmacist confirmation. Deduct ordered quantity\n// (default 1) from the matching Inventory row, floored at 0.\nconst rows=$input.all().map(i=>i.json).filter(r=>r&&(r.medicine_id||r.name_ar||r.name_en));\nconst st=$('29 Build Status Update').first().json||{};\nconst ord=st.updated_row||{};\nconst norm=s=>String(s||'').normalize('NFKD').replace(/[ً-ٰٟـ]/g,'').replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').toLowerCase().replace(/\\s+/g,' ').trim();\nconst label=r=>[r.name_ar||r.name_en,r.strength].filter(Boolean).join(' ').trim();\nlet row=null;\nif(ord.medicine_id)row=rows.find(r=>String(r.medicine_id)===String(ord.medicine_id))||null;\nif(!row&&ord.product)row=rows.find(r=>norm(label(r))===norm(ord.product)||norm(r.name_ar)===norm(ord.product)||norm(r.name_en)===norm(ord.product))||null;\nconst ordered=Math.max(1,Number(ord.ordered_quantity||ord.quantity_ordered||ord.order_quantity)||1);\nconst gate=$('25 Pharmacist Reply Gate').first().json||{};\nif(!row){\n  return [{json:{update_inventory:false,log_stock_change:false,send_stock_warning:true,\n    telegram_clarification:{chat_id:gate.telegram_chat_id,\n      text:'تنبيه مخزون: طلب '+ord.order_number+' اتأكد، بس مش لاقي صنف «'+(ord.product||'')+'» في شيت Inventory عشان أخصم الكمية.'}}}];\n}\nconst before=(row.quantity===''||row.quantity==null||isNaN(Number(row.quantity)))?0:Number(row.quantity);\nconst after=Math.max(0,before-ordered);\nconst deducted=before>0&&after!==before;\nconst lowStock=deducted&&after<=5;\nconst warning=before<=0||lowStock;\nreturn [{json:{...row,quantity:after,update_inventory:deducted,\n  stock_before:before,stock_after:after,ordered_quantity:ordered,\n  log_stock_change:deducted,\n  stock_log:{timestamp:new Date().toISOString(),medicine_id:row.medicine_id||ord.medicine_id||'',\n    medicine_name:label(row),change:after-before,quantity_before:before,quantity_after:after,\n    order_number:ord.order_number,reason:'pharmacist_confirmation'},\n  send_stock_warning:warning,\n  telegram_clarification:{chat_id:gate.telegram_chat_id,\n    text:lowStock\n      ? 'تنبيه مخزون: '+label(row)+' بقى '+after+' بس'\n      : 'تنبيه مخزون: طلب '+ord.order_number+' اتأكد، وكمية «'+label(row)+'» في الشيت صفر أصلًا، فما اتخصمش حاجة.'}}}];\n"
+      },
+      "id": "74619830-87e8-42f0-8081-263b04f67917",
+      "name": "40 Prepare Inventory Deduction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "547d6d78-cad0-4443-ba72-3c2617d4f9ed",
+              "leftValue": "={{ $json.update_inventory === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0f48f4c9-6c10-4a51-9496-5f4cd018712d",
+      "name": "41 IF - Update Inventory?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1598566665,
+          "mode": "list",
+          "cachedResultName": "Inventory",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit#gid=1598566665"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "medicine_id"
+          ],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "69c15f24-d701-445d-8b05-b40f4643e6e5",
+      "name": "42 Update Inventory Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1980,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e07bef26-7ffa-446c-8d6a-d25d41142b87",
+              "leftValue": "={{ $json.send_stock_warning === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0d863a81-a030-440c-815a-ad3209b6fc34",
+      "name": "43 IF - Stock Warning?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        1060
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_clarification.chat_id }}",
+        "text": "={{ $json.telegram_clarification.text }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        1060
+      ],
+      "id": "4119340e-ccb4-408f-af25-1d83983a4e9e",
+      "name": "44 Telegram - Stock Warning"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Pharmacy Delivery Demo - Inventory Orders Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Stock Log",
+          "mode": "name",
+          "cachedResultName": "Stock Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.stock_log.timestamp }}",
+            "medicine_id": "={{ $json.stock_log.medicine_id }}",
+            "medicine_name": "={{ $json.stock_log.medicine_name }}",
+            "change": "={{ $json.stock_log.change }}",
+            "quantity_before": "={{ $json.stock_log.quantity_before }}",
+            "quantity_after": "={{ $json.stock_log.quantity_after }}",
+            "order_number": "={{ $json.stock_log.order_number }}",
+            "reason": "={{ $json.stock_log.reason }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "medicine_id",
+              "displayName": "medicine_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "medicine_name",
+              "displayName": "medicine_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "change",
+              "displayName": "change",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "quantity_before",
+              "displayName": "quantity_before",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "quantity_after",
+              "displayName": "quantity_after",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "order_number",
+              "displayName": "order_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "c8b5dd05-7443-4b82-805d-b90ca774a91e",
+      "name": "45 Append Stock Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2200,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f56badc7-3afb-42d5-a5d6-e7f78c784962",
+              "leftValue": "={{ $json.telegram_alert?.is_order === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c02eddac-9214-446a-9022-3d71bd05a70f",
+      "name": "19B IF - Order Alert With Buttons?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2970,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_alert.chat_id }}",
+        "text": "={{ $json.telegram_alert.text }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3190,
+        420
+      ],
+      "id": "22ac280b-b487-4cec-9e7c-3b395c348be5",
+      "name": "20B Telegram - Send Pharmacist Question"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1202a607-5bab-4e3d-be37-a6623ba2de72",
+              "leftValue": "={{ $json.is_callback === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9d0f35bd-a3f0-4cee-ac56-c9bb46f63389",
+      "name": "25B IF - Telegram Callback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $json.callback_query_id }}",
+        "additionalFields": {
+          "text": "={{ $json.callback_answer_text || 'تمام' }}"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        560
+      ],
+      "id": "c787d73a-7734-4f37-9932-03b77c567990",
+      "name": "25C Telegram - Answer Callback Query",
+      "onError": "continueRegularOutput",
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "1 WhatsApp Webhook": {
+      "main": [
+        [
+          {
+            "node": "2 IF - Is Audio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2 IF - Is Audio?": {
+      "main": [
+        [
+          {
+            "node": "3 Download WhatsApp Audio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "6 Normalize + Dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3 Download WhatsApp Audio": {
+      "main": [
+        [
+          {
+            "node": "4 Transcribe Audio (Groq Whisper)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4 Transcribe Audio (Groq Whisper)": {
+      "main": [
+        [
+          {
+            "node": "5 Put Transcript Into Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5 Put Transcript Into Message": {
+      "main": [
+        [
+          {
+            "node": "6 Normalize + Dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6 Normalize + Dedupe": {
+      "main": [
+        [
+          {
+            "node": "7 IF - Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7 IF - Duplicate?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "8 Fixed Reply Router (no AI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8 Fixed Reply Router (no AI)": {
+      "main": [
+        [
+          {
+            "node": "9 IF - Fixed Reply?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9 IF - Fixed Reply?": {
+      "main": [
+        [
+          {
+            "node": "23 Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "10 Read Inventory Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10 Read Inventory Sheet": {
+      "main": [
+        [
+          {
+            "node": "11 Inventory Check Before AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "11 Inventory Check Before AI": {
+      "main": [
+        [
+          {
+            "node": "12 AI Agent (after inventory check)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "12 AI Agent (after inventory check)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "12 AI Agent (after inventory check)",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "12 AI Agent (after inventory check)",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "12 AI Agent (after inventory check)": {
+      "main": [
+        [
+          {
+            "node": "13 Decide + Build Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "13 Decide + Build Reply": {
+      "main": [
+        [
+          {
+            "node": "14 IF - Complete Order?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "14 IF - Complete Order?": {
+      "main": [
+        [
+          {
+            "node": "15 Read Orders Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "18 Build Final Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "15 Read Orders Sheet": {
+      "main": [
+        [
+          {
+            "node": "16 Assign Daily Number + Prepare Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "16 Assign Daily Number + Prepare Row": {
+      "main": [
+        [
+          {
+            "node": "17 Prepare Append Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "17 Prepare Append Row": {
+      "main": [
+        [
+          {
+            "node": "17 Append Orders Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "17 Append Orders Row": {
+      "main": [
+        [
+          {
+            "node": "18 Build Final Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "18 Build Final Payloads": {
+      "main": [
+        [
+          {
+            "node": "19 IF - Send Telegram Alert?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "22 IF - Send WhatsApp?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "19 IF - Send Telegram Alert?": {
+      "main": [
+        [
+          {
+            "node": "19B IF - Order Alert With Buttons?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "20 Telegram - Send Pharmacist Alert": {
+      "main": [
+        [
+          {
+            "node": "21 Store Hidden Telegram Mapping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "22 IF - Send WhatsApp?": {
+      "main": [
+        [
+          {
+            "node": "23 Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "24 Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "25 Pharmacist Reply Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "25 Pharmacist Reply Gate": {
+      "main": [
+        [
+          {
+            "node": "26 IF - Pharmacist Free Reply?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "25B IF - Telegram Callback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "26 IF - Pharmacist Free Reply?": {
+      "main": [
+        [
+          {
+            "node": "27 Relay Pharmacist Reply to WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "28 Read Orders for Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "28 Read Orders for Status": {
+      "main": [
+        [
+          {
+            "node": "29 Build Status Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "29 Build Status Update": {
+      "main": [
+        [
+          {
+            "node": "31 IF - Update Order Row?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "33 IF - Send Status WhatsApp?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "35 IF - Send Reaction?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "36 IF - Telegram Clarification?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "38 IF - Deduct Stock?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "31 IF - Update Order Row?": {
+      "main": [
+        [
+          {
+            "node": "30 Prepare Updated Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "30 Prepare Updated Row": {
+      "main": [
+        [
+          {
+            "node": "32 Update Orders Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "33 IF - Send Status WhatsApp?": {
+      "main": [
+        [
+          {
+            "node": "34 Send WhatsApp Status Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "35 IF - Send Reaction?": {
+      "main": [
+        [
+          {
+            "node": "36 Telegram Reaction 👍",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "36 IF - Telegram Clarification?": {
+      "main": [
+        [
+          {
+            "node": "37 Telegram - Status Clarification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "38 IF - Deduct Stock?": {
+      "main": [
+        [
+          {
+            "node": "39 Read Inventory for Deduction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "39 Read Inventory for Deduction": {
+      "main": [
+        [
+          {
+            "node": "40 Prepare Inventory Deduction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "40 Prepare Inventory Deduction": {
+      "main": [
+        [
+          {
+            "node": "41 IF - Update Inventory?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "43 IF - Stock Warning?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "41 IF - Update Inventory?": {
+      "main": [
+        [
+          {
+            "node": "42 Update Inventory Row",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "45 Append Stock Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "43 IF - Stock Warning?": {
+      "main": [
+        [
+          {
+            "node": "44 Telegram - Stock Warning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "19B IF - Order Alert With Buttons?": {
+      "main": [
+        [
+          {
+            "node": "20 Telegram - Send Pharmacist Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "20B Telegram - Send Pharmacist Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "20B Telegram - Send Pharmacist Question": {
+      "main": [
+        [
+          {
+            "node": "21 Store Hidden Telegram Mapping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "25B IF - Telegram Callback?": {
+      "main": [
+        [
+          {
+            "node": "25C Telegram - Answer Callback Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "active": false
+}
